@@ -1259,6 +1259,48 @@ test('manual episode timing correction shifts audio ahead of display and seeks, 
   }
 });
 
+for (const { offset, sourceTime, correctedTime } of [
+  { offset: 3, sourceTime: 0.9, correctedTime: 4 },
+  { offset: -1.5, sourceTime: 2.3, correctedTime: 0.8 },
+]) {
+  test(`manual correction of ${offset} seconds keeps muting with unshifted captions visible`, async () => {
+    const extension = await launch();
+    try {
+      const options = await extension.context.newPage();
+      await options.goto(`chrome-extension://${extension.id}/options.html`);
+      await options.locator('#developer-tools').check();
+      await expect(options.locator('#developer-status')).toContainText('visible');
+      await options.close();
+
+      const page = await startOverlay(extension.context);
+      const popup = await openPopup(extension.context, extension.worker, extension.id, page);
+      await expect(popup.locator('#subtitle-phase')).toHaveAttribute('data-phase', 'active');
+      await popup.locator('#timing-controls summary').click();
+      await popup.locator('#timing-offset').fill(String(offset));
+      await popup.locator('#timing-apply').click();
+      await expect(popup.locator('#manual-notice')).toBeVisible();
+
+      await activeTab(extension.worker, page);
+      await media(page, sourceTime, true);
+      await page.waitForFunction(
+        (time) => document.querySelector('video')!.currentTime >= time,
+        sourceTime + 0.8,
+        { polling: 50, timeout: 5000 },
+      );
+      expect(await page.locator('video').evaluate((v: HTMLVideoElement) => v.muted)).toBe(false);
+      const { audio } = (await readPlayer(popup)).snapshot;
+      expect(audio.phase, audio.reason).toBe('active');
+      await media(page, correctedTime, true);
+      await expect
+        .poll(() => page.locator('video').evaluate((v: HTMLVideoElement) => v.muted))
+        .toBe(true);
+      expect(extension.errors).toEqual([]);
+    } finally {
+      await extension.cleanup();
+    }
+  });
+}
+
 test('stitched promo metadata aligns native muting, text, popup seeks and autoplay without a manual correction', async () => {
   const extension = await launch();
   try {

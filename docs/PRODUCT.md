@@ -6,6 +6,12 @@ A local MV3 profanity filter for English captions and matching English-dub audio
 
 Reorganize the repository entry point around product behavior, coverage limits, release installation, everyday use, troubleshooting, privacy, and contributor setup. Use a stable latest-release link and portable build commands. Move the detailed integration boundaries/live checklist to [COMPATIBILITY.md](COMPATIBILITY.md) and development/release operations to [DEVELOPMENT.md](DEVELOPMENT.md). Preserve the current license declaration and distinguish user-reported live results from fixture tests. Documentation verification: repository-wide formatting, whitespace checks, and 41 relative links/anchors passed; the latest release asset names were confirmed on GitHub. No runtime or package version changes are needed.
 
+## Manual timing adjustment
+
+Positive and negative corrections shift the mute window even when visible captions still follow the playback metadata. The timing guard accepts either the metadata timing or the adjusted timing for the displayed cue and still disables muting on a sustained mismatch with both. Chromium fixtures cover both correction directions with visible captions. The Netflix development integration was unavailable for verification.
+
+`npm run release` passed with 67 unit tests and 39 Chromium scenarios. The unpacked build is in `dist/` and the installable ZIP is `artifacts/crunchyroll-censoring-0.1.12.zip`.
+
 ## Decisions and acceptance criteria
 
 - Preserve the existing strict TypeScript/esbuild/npm/Playwright release foundation; replace the Page Notes demonstration.

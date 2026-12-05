@@ -1,5 +1,6 @@
 import type { FilterEngine, Renderer } from '../core/engine.ts';
 import { english } from '../core/settings.ts';
+import { automaticOffset } from '../core/timeline.ts';
 import type { FilterStatus, Match, Session, Track } from '../core/types.ts';
 import { DisplayCueIndex, redactDisplaySegments, resolveSubtitleLabel } from './caption-display.ts';
 import type { SubtitleSelection } from './caption-display.ts';
@@ -231,6 +232,7 @@ class OverlayRenderer implements Renderer {
         this.video,
         performance.now(),
         offset,
+        automaticOffset(this.track.timeline),
       )
     )
       this.reportTiming();

@@ -1,6 +1,10 @@
 import type { Cue } from '../core/types.ts';
 import type { Media } from '../core/scheduler.ts';
 
+function withinCue(time: number, cue: Cue): boolean {
+  return time >= cue.start - 0.35 && time <= cue.end + 0.35;
+}
+
 // Negative evidence only: this never infers an offset, manufactures timestamps,
 // or arms audio. Ignore normal redraw boundaries and paused/seeking/buffered
 // captions. A continuously advancing, clearly out-of-interval unique cue can
@@ -13,12 +17,21 @@ export class CaptionTimingGuard {
     lastWall: number;
     lastTime: number;
     rate: number;
+    audioOffset: number;
   } | null = null;
   reset(): void {
     this.pending = null;
   }
-  observe(cue: Cue | null, media: Media, now: number, offset = 0): boolean {
-    const time = media.currentTime - offset;
+  observe(
+    cue: Cue | null,
+    media: Media,
+    now: number,
+    audioOffset = 0,
+    metadataOffset = audioOffset,
+  ): boolean {
+    const time = media.currentTime - audioOffset;
+    // Manual correction moves the mute window. Native captions may still follow the metadata clock.
+    const metadataTime = media.currentTime - metadataOffset;
     if (
       !cue ||
       media.paused ||
@@ -27,7 +40,8 @@ export class CaptionTimingGuard {
       media.readyState < 3 ||
       !Number.isFinite(time) ||
       media.playbackRate <= 0 ||
-      (time >= cue.start - 0.35 && time <= cue.end + 0.35)
+      withinCue(time, cue) ||
+      withinCue(metadataTime, cue)
     ) {
       this.pending = null;
       return false;
@@ -39,6 +53,7 @@ export class CaptionTimingGuard {
       !before ||
       before.cue !== cue.key ||
       before.rate !== media.playbackRate ||
+      before.audioOffset !== audioOffset ||
       elapsed < 0 ||
       elapsed > 1 ||
       advance < 0 ||
@@ -51,6 +66,7 @@ export class CaptionTimingGuard {
         lastWall: now,
         lastTime: time,
         rate: media.playbackRate,
+        audioOffset,
       };
       return false;
     }
