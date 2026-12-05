@@ -145,6 +145,24 @@ document.addEventListener('fixture-audio-playback', () => {
   document.dispatchEvent(new Event('fixture-selected-english-audio'));
   const video = document.querySelector('video');
   delete video.currentTime;
+  playing.seek = (ms) => {
+    video.dataset.sdkSeek = String(ms);
+    video.currentTime = ms / 1000;
+  };
+  const cc = playing.getTimedTextTrack();
+  playing.getTimedTextTrackList = () => [cc];
+  document.addEventListener('fixture-paired', () => {
+    cc.audioTrackId = 'audio-main';
+  });
+  document.addEventListener('fixture-translation', () => {
+    document.dispatchEvent(new Event('fixture-selected-japanese-audio'));
+    const subtitle = { ...cc, rawTrackType: 'SUBTITLES' };
+    playing.getTimedTextTrack = () => subtitle;
+    playing.getTimedTextTrackList = () => [subtitle];
+  });
+  document.addEventListener('fixture-ad', () => {
+    playing.isPlayingAd = () => true;
+  });
   let drift = 0;
   playing.getCurrentTime = () => (video.currentTime + drift) * 1000;
   document.addEventListener('fixture-different-clock', () => {

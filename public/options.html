@@ -185,6 +185,23 @@
             >
           </p>
         </section>
+        <section class="card" aria-labelledby="netflix-heading">
+          <h2 id="netflix-heading">Netflix</h2>
+          <label class="check"
+            ><input id="netflix-access" type="checkbox" disabled /> Allow Netflix filtering on this
+            device</label
+          >
+          <label class="check"
+            ><input id="netflix-auto" type="checkbox" disabled /> Start filtering automatically on
+            Netflix watch pages</label
+          >
+          <p class="help">
+            Audio starts automatically when Netflix identifies a matching English audio and CC pair
+            and the caption timing is verified. For other English tracks, confirm the dialogue match
+            in the popup.
+          </p>
+          <p class="help" id="netflix-access-status" role="status"></p>
+        </section>
         <section class="card" id="developer" aria-labelledby="developer-heading">
           <h2 id="developer-heading">Developer tools</h2>
           <label class="check"
@@ -198,18 +215,6 @@
           <p id="developer-status" class="status" role="status" aria-live="polite">
             Loading display preference…
           </p>
-          <div data-developer hidden>
-            <h3>Netflix preview</h3>
-            <p class="help">
-              Allow the popup to check the current Netflix title and start English subtitle
-              filtering or the audio preview on a tab you choose.
-            </p>
-            <label class="check"
-              ><input id="netflix-access" type="checkbox" disabled /> Allow Netflix preview access
-              on this device</label
-            >
-            <p class="help" id="netflix-access-status" role="status"></p>
-          </div>
         </section>
       </main>
       <footer>

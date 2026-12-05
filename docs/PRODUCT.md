@@ -2,6 +2,10 @@
 
 A local MV3 profanity filter for English captions and matching English-dub audio on Crunchyroll desktop. Version 0.1.12 adds recovery from transient player/caption failures, alongside automatic timing for supported opening promos, configurable word lists, occurrence exceptions, settings sync, and backups. User-reported promo timing works on several episodes; independent live-service verification and universal English-dub coverage remain incomplete.
 
+## Netflix branch build 0.1.19
+
+Netflix support uses the existing optional site grant and adds a device-local automatic startup preference. English translations can be masked and reviewed with Japanese audio. Verified English dialogue and CC support timed muting, per-occurrence Ignore, timestamp seeking and manual timing corrections. Word timing is used where supplied. Both the manual and automatic workflows verify the current title and track before scheduling. The unpacked extension builds to `dist/` and the installation archive to `artifacts/crunchyroll-censoring-0.1.19.zip`. The live watch URL redirected to Netflix’s public title page in this environment. [Setup and signed-in playback checks](NETFLIX.md)
+
 ## README documentation revision
 
 Reorganize the repository entry point around product behavior, coverage limits, release installation, everyday use, troubleshooting, privacy, and contributor setup. Use a stable latest-release link and portable build commands. Move the detailed integration boundaries/live checklist to [COMPATIBILITY.md](COMPATIBILITY.md) and development/release operations to [DEVELOPMENT.md](DEVELOPMENT.md). Preserve the current license declaration and distinguish user-reported live results from fixture tests. Documentation verification: repository-wide formatting, whitespace checks, and 41 relative links/anchors passed; the latest release asset names were confirmed on GitHub. No runtime or package version changes are needed.

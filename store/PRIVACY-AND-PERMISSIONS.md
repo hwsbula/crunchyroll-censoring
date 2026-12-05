@@ -12,7 +12,7 @@ Save filtering preferences, custom literal terms, disabled built-in terms and lo
 
 ## Optional scripting and Netflix access (development build)
 
-The Netflix player check requests `scripting` and `https://www.netflix.com/*` together when a user enables it. A click in the popup reads selected track metadata and caption-container presence in the active watch page. Results remain in popup memory and are discarded on closure. Access can be removed in settings. An additional Start action enables local word replacement in the selected English subtitle layer of the active watch document. The developer timing check separately reads the selected English CC from Netflix’s CDN and compares it locally with the paused player time. The Netflix audio preview also reads the selected CC and uses the current player clock to schedule muting. Caption text, timing data and results stay in memory.
+In **Settings → Netflix**, the user can grant optional `scripting` and Netflix host access on this device. Manual startup operates on the active title. A separate local setting enables startup on Netflix watch pages. The integration reads track metadata, displayed captions, an identified English caption file from Netflix’s CDN and player timing for local filtering, seeking and review. Caption text, URLs and playback logs stay in memory. Per-occurrence Ignore choices save hashed identifiers locally. Removing the site grant stops filtering and clears automatic startup.
 
 ## Host access
 

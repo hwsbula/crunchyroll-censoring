@@ -1,7 +1,6 @@
-import { NETFLIX_CHECK_ACCESS, watchPage } from '../services.ts';
+import { NETFLIX_AUTO, NETFLIX_CHECK_ACCESS, watchPage } from '../services.ts';
 import type { SavedState } from '../../core/types.ts';
 import { validNetflixAudioStatus, validNetflixStatus } from './status.ts';
-import type { NetflixAudioStatus, NetflixStatus } from './status.ts';
 
 export async function netflixSession(
   action: string,
@@ -9,16 +8,24 @@ export async function netflixSession(
   id: unknown,
   read: () => Promise<SavedState>,
   confirmed: unknown,
-): Promise<NetflixStatus | NetflixAudioStatus> {
+  automatic = false,
+  resumeDocument?: string,
+): Promise<string> {
   const tab = await chrome.tabs.get(tabId);
   const page = watchPage(tab.url);
   if (
-    !tab.active ||
+    (!automatic && !resumeDocument && !tab.active) ||
     page?.service !== 'netflix' ||
     page.id !== id ||
     !(await chrome.permissions.contains(NETFLIX_CHECK_ACCESS))
   )
     throw new Error('Open the active Netflix title and allow Netflix access in Settings.');
+  if (action === 'netflix:review-status') {
+    const response: unknown = await chrome.tabs
+      .sendMessage(tabId, { type: action }, { frameId: 0 })
+      .catch(() => '');
+    return typeof response === 'string' && response.length <= 200 ? response : '';
+  }
   if (action === 'netflix:audio-status' || action === 'netflix:audio-stop') {
     const result: unknown = await chrome.tabs
       .sendMessage(
@@ -31,8 +38,8 @@ export async function netflixSession(
       throw new Error('Reopen the Netflix player and try again.');
     return result;
   }
-  if (action === 'netflix:audio-start') {
-    if (confirmed !== true)
+  if (action === 'netflix:audio-start' || action === 'netflix:review') {
+    if (action === 'netflix:audio-start' && confirmed !== true)
       throw new Error('Confirm that the captions match the spoken English dialogue.');
     const running: unknown = await chrome.tabs
       .sendMessage(tabId, { type: 'netflix:probe' }, { frameId: 0 })
@@ -61,7 +68,7 @@ export async function netflixSession(
   }
   // Install inert listeners, then arm only the same document and watch title.
   const [frame] = await chrome.scripting.executeScript({
-    target: { tabId, frameIds: [0] },
+    target: resumeDocument ? { tabId, documentIds: [resumeDocument] } : { tabId, frameIds: [0] },
     files: ['netflix-filter.js'],
     world: 'ISOLATED',
   });
@@ -75,14 +82,22 @@ export async function netflixSession(
     });
     const state = await read();
     const current = await chrome.tabs.get(tabId);
-    if (!current.active || watchPage(current.url)?.id !== id)
+    if (
+      (!automatic && !resumeDocument && !current.active) ||
+      watchPage(current.url)?.service !== 'netflix' ||
+      watchPage(current.url)?.id !== id
+    )
       throw new Error('The Netflix title changed.');
     const result: unknown = await chrome.tabs.sendMessage(
       tabId,
-      { type: 'netflix:begin', id, revision: state.revision, settings: state.settings },
+      { type: 'netflix:begin', id, revision: state.revision, state, automatic },
       { documentId: frame.documentId },
     );
-    if (!validNetflixStatus(result) || !(await chrome.permissions.contains(NETFLIX_CHECK_ACCESS)))
+    if (
+      !validNetflixStatus(result) ||
+      !(await chrome.permissions.contains(NETFLIX_CHECK_ACCESS)) ||
+      (automatic && (await chrome.storage.local.get(NETFLIX_AUTO))[NETFLIX_AUTO] !== true)
+    )
       throw new Error('The Netflix player or its permissions changed.');
     return result;
   } catch {

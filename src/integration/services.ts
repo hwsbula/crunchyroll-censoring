@@ -1,6 +1,7 @@
 import { episodeId, SITE_ORIGIN } from './metadata.ts';
 
 export const NETFLIX_ORIGIN = 'https://www.netflix.com';
+export const NETFLIX_AUTO = 'netflix.auto-subtitles.v1';
 export const NETFLIX_CHECK_ACCESS: chrome.permissions.Permissions = {
   permissions: ['scripting'],
   origins: [NETFLIX_ORIGIN + '/*'],

@@ -7,6 +7,7 @@ import { CueScheduler, MuteGate } from './scheduler.ts';
 import { automaticOffset } from './timeline.ts';
 import type { Interval, Media } from './scheduler.ts';
 import type {
+  Cue,
   FilterStatus,
   Match,
   Occurrence,
@@ -54,7 +55,13 @@ export function dialogueTrack(session: Session): Track | undefined {
   );
   return exact.length === 1 ? exact[0] : candidates.length === 1 ? candidates[0] : undefined;
 }
-export async function analyse(session: Session, state: SavedState): Promise<Occurrence[]> {
+type AnalysisTrack = Pick<Track, 'id' | 'version' | 'language'> & {
+  document: { cues: Pick<Cue, 'key' | 'start' | 'end' | 'text'>[] };
+};
+export async function analyse(
+  session: { version: string; tracks: AnalysisTrack[] },
+  state: SavedState,
+): Promise<Occurrence[]> {
   const terms = activeTerms(state.settings);
   const hashes = new Map(
     await Promise.all(terms.map(async (term) => [term, await digest(term)] as const)),
@@ -85,7 +92,7 @@ export async function analyse(session: Session, state: SavedState): Promise<Occu
 }
 export function intervalsFor(
   occurrences: readonly Occurrence[],
-  track: Track,
+  track: Pick<Track, 'id' | 'timeline'>,
   state: SavedState,
   offset = 0,
 ): Interval[] {

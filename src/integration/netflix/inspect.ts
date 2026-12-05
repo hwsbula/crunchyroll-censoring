@@ -1,6 +1,7 @@
 // This function is serialized into the main frame by Chrome. Keep runtime
 // dependencies inside the function and return only the declared scalar fields.
 interface NetflixTrack {
+  audioTrackId?: unknown;
   bcp47?: unknown;
   trackId?: unknown;
   id?: unknown;
@@ -22,6 +23,8 @@ interface NetflixPlayer {
   getAudioTrack?(): NetflixAudioTrack | null;
   getAudioTrackList?(): NetflixAudioTrack[];
   getCurrentTime?(): unknown;
+  seek?(milliseconds: number): unknown;
+  isPlayingAd?(): boolean;
   getTimedTextTrack?(): NetflixTrack | null;
   getTextTrack?(): NetflixTrack | null;
   getTimedTextTrackList?(): NetflixTrack[];
@@ -67,22 +70,25 @@ export type NetflixTimingSample =
 
 export interface NetflixAudioBinding {
   media: HTMLVideoElement;
+  identity: string;
+  pairedAudio: boolean;
+  seek: ((seconds: number) => unknown) | null;
   duration: number;
   loaded: () => boolean;
   clockAligned: () => boolean;
 }
 export function inspectNetflixTitle(
   expectedId: string,
-  detailed: 'binding',
+  detailed: 'binding' | 'text-binding',
 ): NetflixAudioBinding | null;
 export function inspectNetflixTitle(
   expectedId: string,
-  detailed: 'timing' | 'audio',
+  detailed: 'timing' | 'audio' | 'text',
 ): Promise<NetflixTimingSample> | null;
 export function inspectNetflixTitle(expectedId: string, detailed?: boolean): NetflixInfo | null;
 export function inspectNetflixTitle(
   expectedId: string,
-  detailed: boolean | 'timing' | 'audio' | 'binding' = true,
+  detailed: boolean | 'timing' | 'audio' | 'text' | 'binding' | 'text-binding' = true,
 ): NetflixInfo | NetflixAudioBinding | Promise<NetflixTimingSample> | null {
   if (
     location.origin !== 'https://www.netflix.com' ||
@@ -114,7 +120,7 @@ export function inspectNetflixTitle(
       .filter(({ player }) => String(player?.getMovieId?.()) === expectedId);
     if (matches.length !== 1) return null;
     const { id: sessionId, player } = matches[0]!;
-    if (!player) return null;
+    if (!player || player.isPlayingAd?.() === true) return null;
     const language = (value: unknown): string | null =>
       typeof value === 'string' &&
       /^[a-z]{2,3}(?:-[a-z0-9]{1,8})*$/i.test(value) &&
@@ -213,6 +219,7 @@ export function inspectNetflixTitle(
         identity: JSON.stringify([id, label, role, nativeId, fromPlayer, fromBrowser]),
       };
     };
+    const subtitleRole = selected ? role(selected) : '';
     const kind: SubtitleKind = !selected
       ? 'unknown'
       : selected.isNoneTrack
@@ -241,12 +248,16 @@ export function inspectNetflixTitle(
         ? milliseconds / 1000
         : null;
     };
-    if (detailed === 'binding') {
+    const textOnly = detailed === 'text-binding' || detailed === 'text';
+    const englishText =
+      (kind === 'cc' || kind === 'subtitles') && /^en(?:-|$)/i.test(subtitles ?? '');
+    if (detailed === 'binding' || detailed === 'text-binding') {
       if (
         !video ||
-        !selection?.dialogue ||
-        !/^en(?:-|$)/i.test(selection.audio ?? '') ||
-        !ccSelected ||
+        !selection ||
+        !englishText ||
+        (!textOnly &&
+          (!selection.dialogue || !/^en(?:-|$)/i.test(selection.audio ?? '') || !ccSelected)) ||
         !track ||
         !Number.isFinite(video.duration) ||
         video.duration <= 0 ||
@@ -254,11 +265,11 @@ export function inspectNetflixTitle(
         !video.currentSrc
       )
         return null;
-      const audioRegion = new Intl.Locale(selection.audio!).region;
+      const audioRegion = selection.audio ? new Intl.Locale(selection.audio).region : null;
       const captionRegion = new Intl.Locale(subtitles!).region;
-      if (audioRegion && captionRegion && audioRegion !== captionRegion) return null;
+      if (!textOnly && audioRegion && captionRegion && audioRegion !== captionRegion) return null;
       const selectedAudio = player.getAudioTrack?.();
-      if ((selectedAudio?.trackId ?? selectedAudio?.id) == null) {
+      if (!textOnly && (selectedAudio?.trackId ?? selectedAudio?.id) == null) {
         const list = player.getAudioTrackList?.();
         if (
           !Array.isArray(list) ||
@@ -268,28 +279,63 @@ export function inspectNetflixTitle(
         )
           return null;
       }
+      const audioId = selectedAudio?.trackId ?? selectedAudio?.id;
+      // Some players identify the exact audio rendition on the CC descriptor.
+      // A conflicting identifier also rules out manual confirmation.
+      if (!textOnly && selected?.audioTrackId != null && selected.audioTrackId !== audioId)
+        return null;
+      const pairedAudio = !textOnly && audioId != null && selected?.audioTrackId === audioId;
       const source = video.currentSrc;
       const duration = video.duration;
       return {
         media: video,
         duration,
+        identity: JSON.stringify([expectedId, selection.identity, subtitles, subtitleRole, track]),
+        pairedAudio,
+        seek:
+          typeof player.seek === 'function'
+            ? (seconds) => player.seek!(Math.round(seconds * 1000))
+            : null,
         loaded: () => {
           const live = currentTrack();
+          const sessions = directory?.getAllPlayerSessionIds?.();
+          if (
+            !Array.isArray(sessions) ||
+            sessions.length > 32 ||
+            sessions.filter(
+              (id) =>
+                String(directory?.getVideoPlayerBySessionId?.(id)?.getMovieId?.()) === expectedId,
+            ).length !== 1
+          )
+            return false;
+          const sameTrack = (entry: NetflixTrack) =>
+            trackId(entry) === track &&
+            entry.bcp47 === subtitles &&
+            role(entry) === subtitleRole &&
+            (textOnly ||
+              (entry.audioTrackId == null ? !pairedAudio : entry.audioTrackId === audioId)) &&
+            !entry.isImageBased &&
+            !entry.isForcedNarrative;
+          const listed =
+            live?.isNoneTrack && !textOnly
+              ? (player.getTimedTextTrackList?.() ?? player.getTextTrackList?.())
+              : undefined;
           return (
+            player.isPlayingAd?.() !== true &&
             location.pathname.replace(/\/$/, '') === '/watch/' + expectedId &&
             directory?.getVideoPlayerBySessionId?.(sessionId) === player &&
             String(player.getMovieId?.()) === expectedId &&
             document.getElementById(expectedId) === title &&
+            title?.querySelectorAll(':scope > video').length === 1 &&
             title?.querySelector(':scope > video') === video &&
             video.currentSrc === source &&
             video.duration === duration &&
             !!live &&
-            trackId(live) === track &&
-            live.bcp47 === subtitles &&
-            role(live) === 'closedcaptions' &&
-            !live.isNoneTrack &&
-            !live.isImageBased &&
-            !live.isForcedNarrative &&
+            (live.isNoneTrack
+              ? Array.isArray(listed) &&
+                listed.length <= 256 &&
+                listed.filter(sameTrack).length === 1
+              : sameTrack(live)) &&
             audioSelection().identity === selection.identity
           );
         },
@@ -299,12 +345,12 @@ export function inspectNetflixTitle(
         },
       };
     }
-    if (detailed === 'timing' || detailed === 'audio')
+    if (detailed === 'timing' || detailed === 'audio' || detailed === 'text')
       return (async (): Promise<NetflixTimingSample> => {
-        if (kind !== 'cc' || !/^en(?:-|$)/i.test(subtitles ?? '')) return { timing: 'select-cc' };
+        if (textOnly ? !englishText : !ccSelected) return { timing: 'select-cc' };
         if (
           !video ||
-          (!audioPreview && !video.paused) ||
+          (!audioPreview && !textOnly && !video.paused) ||
           video.seeking ||
           !Number.isFinite(video.currentTime)
         )
@@ -335,7 +381,18 @@ export function inspectNetflixTitle(
           return line.trim();
         };
         const captionGroup = group[0];
-        const line = text(captionGroup);
+        let line = text(captionGroup);
+        if ((audioPreview || textOnly) && line.includes('****')) {
+          const original: { line?: string } = {};
+          captionGroup.dispatchEvent(
+            new CustomEvent('crunchyroll-censoring:netflix-original-line', {
+              bubbles: true,
+              detail: original,
+            }),
+          );
+          if (typeof original.line === 'string' && original.line.length <= 8000)
+            line = original.line;
+        }
         if (!line) return { timing: 'line' };
         if (line.includes('****')) return { timing: 'masked' };
         if (!track) return { timing: 'track-id' };
@@ -485,8 +542,8 @@ export function inspectNetflixTitle(
             String(player.getMovieId?.()) !== expectedId ||
             !live ||
             trackId(live) !== track ||
-            live.bcp47 !== selected?.bcp47 ||
-            role(live) !== 'closedcaptions' ||
+            live.bcp47 !== subtitles ||
+            role(live) !== subtitleRole ||
             live.isNoneTrack ||
             live.isImageBased ||
             live.isForcedNarrative ||
@@ -494,6 +551,7 @@ export function inspectNetflixTitle(
             title?.querySelector(':scope > video') !== video ||
             video.seeking ||
             (!audioPreview &&
+              !textOnly &&
               (video.currentTime !== media ||
                 !video.paused ||
                 !captionGroup.isConnected ||

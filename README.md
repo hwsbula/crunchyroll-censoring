@@ -1,6 +1,6 @@
 # CrunchyRoll Censoring
 
-A Chrome extension that filters selected English words in supported Crunchyroll subtitles and silences matching English-dub caption cues. Filtering runs locally, with configurable word lists, per-occurrence exceptions, and optional Chrome settings sync.
+A Chrome extension that filters selected English words in supported Crunchyroll subtitles and silences matching English-dub caption cues. The Netflix branch also supports opt-in filtering on Netflix desktop. Filtering runs locally, with configurable word lists, per-occurrence exceptions, and optional Chrome settings sync.
 
 This is an independent project, unaffiliated with Crunchyroll.
 
@@ -92,9 +92,11 @@ Captions and playback logs are processed in page memory. Preferences and hashed 
 
 The extension requires **storage** and host access to Crunchyroll's desktop site and its identified embedded player path. The Netflix preview requests optional **scripting** and Netflix site access when enabled. It does not bypass subscriptions or access controls. Read the [privacy policy](docs/PRIVACY.md) for retention, deletion, sync, and backup details.
 
-## Netflix development preview
+## Netflix on this branch
 
-Enable **Allow Netflix preview access on this device** under **Settings → Developer tools**. On a Netflix watch page, select English or English CC, open the popup, and choose **Start subtitle filtering on this tab**. The preview masks matching words in the supported text layer. For the audio preview, select English dialogue audio and matching English CC. Pause on a line that matches the spoken dialogue, confirm the match in the popup, then choose **Start audio filtering**. Audio setup applies to the current title. Netflix timestamped occurrence review is pending. See the [setup, implementation prompt and plan](docs/NETFLIX.md).
+In **Settings → Netflix**, enable **Allow Netflix filtering on this device**. On a watch page, choose English subtitles or English CC, then open the extension and select **Start subtitle filtering on this tab**. To review an English translation with Japanese audio, pause on a caption and choose **Load timed matches**.
+
+For English audio, select matching English CC, pause on a visible spoken line, confirm the dialogue match in the popup, and choose **Start audio filtering**. Detected matches have timestamp links and individual Ignore controls. Settings also offers automatic startup on Netflix watch pages. [Setup, timing controls and coverage](docs/NETFLIX.md)
 
 ## Development
 

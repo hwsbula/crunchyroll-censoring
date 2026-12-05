@@ -11,7 +11,12 @@ import {
 import type { RoutedPlayer, Target } from './shared/protocol.ts';
 import type { SavedState, Settings } from './core/types.ts';
 import { netflixSession } from './integration/netflix/session.ts';
-import { NETFLIX_ORIGIN, watchPage } from './integration/services.ts';
+import {
+  NETFLIX_AUTO,
+  NETFLIX_CHECK_ACCESS,
+  NETFLIX_ORIGIN,
+  watchPage,
+} from './integration/services.ts';
 import { SettingsSync, SYNC_PREFIX } from './shared/settings-sync.ts';
 import { readSettingsBackup, settingsBackup } from './core/backup.ts';
 import { retryableInitialization } from './shared/recovery.ts';
@@ -57,8 +62,13 @@ function registryMutation(change: (frames: Frame[]) => Frame[]): Promise<void> {
 }
 async function requireTab(tabId: number): Promise<void> {
   const tab = await chrome.tabs.get(tabId);
-  if (!tab.active || watchPage(tab.url)?.service !== 'crunchyroll')
-    throw new Error('Open the popup on the active Crunchyroll episode tab.');
+  const page = watchPage(tab.url);
+  if (
+    !tab.active ||
+    !page ||
+    (page.service === 'netflix' && !(await chrome.permissions.contains(NETFLIX_CHECK_ACCESS)))
+  )
+    throw new Error('Open the popup on the active Crunchyroll or Netflix watch tab.');
 }
 async function players(tabId: number): Promise<RoutedPlayer[]> {
   await requireTab(tabId);
@@ -151,7 +161,7 @@ async function broadcast(state: SavedState): Promise<void> {
           .sendMessage(
             tab.id!,
             tab.url?.startsWith(NETFLIX_ORIGIN + '/')
-              ? { type: 'netflix:preferences', revision: state.revision, settings: state.settings }
+              ? { type: 'netflix:preferences', revision: state.revision, state }
               : { type: 'frame:state', state },
           )
           .catch(() => undefined),
@@ -163,6 +173,8 @@ async function handleUi(raw: Record<string, unknown>): Promise<unknown> {
     case 'netflix:start':
     case 'netflix:stop':
     case 'netflix:status':
+    case 'netflix:review-status':
+    case 'netflix:review':
     case 'netflix:audio-start':
     case 'netflix:audio-stop':
     case 'netflix:audio-status':
@@ -270,7 +282,30 @@ chrome.runtime.onMessage.addListener((value: unknown, sender, respond) => {
     .then(async () => {
       await ready();
       const raw = record(value);
-      if (trustedContent(sender, chrome.runtime.id)) {
+      const netflixSender =
+        sender.id === chrome.runtime.id &&
+        sender.frameId === 0 &&
+        typeof sender.tab?.id === 'number' &&
+        !!sender.documentId &&
+        watchPage(sender.url)?.service === 'netflix' &&
+        (await chrome.permissions.contains(NETFLIX_CHECK_ACCESS));
+      if (netflixSender && raw.type === 'netflix:resume') {
+        if (
+          raw.automatic === true &&
+          (await chrome.storage.local.get(NETFLIX_AUTO))[NETFLIX_AUTO] !== true
+        )
+          return null;
+        return netflixSession(
+          'netflix:start',
+          sender.tab!.id!,
+          watchPage(sender.url)!.id,
+          () => repository.read(),
+          undefined,
+          raw.automatic === true,
+          sender.documentId,
+        );
+      }
+      if (netflixSender || trustedContent(sender, chrome.runtime.id)) {
         if (raw.type !== 'player:register')
           throw new Error('Content scripts cannot change preferences or route player actions.');
         const frame = {
@@ -309,12 +344,71 @@ chrome.storage.onChanged.addListener((changes, area) => {
       .catch(() => undefined);
 });
 
+// Chrome supplies the optional host URL for watch-page loads and same-document navigation.
+const pendingStarts = new Map<number, Promise<void>>();
+function autoStart(tab: chrome.tabs.Tab): void {
+  const tabId = tab.id;
+  const page = watchPage(tab.url);
+  if (tabId === undefined || page?.service !== 'netflix') return;
+  const start = async (): Promise<void> => {
+    if (
+      (await chrome.storage.local.get(NETFLIX_AUTO))[NETFLIX_AUTO] !== true ||
+      !(await chrome.permissions.contains(NETFLIX_CHECK_ACCESS))
+    )
+      return;
+    const current = await chrome.tabs.get(tabId);
+    if (current.url !== tab.url || current.status === 'loading') return;
+    const running: unknown = await chrome.tabs
+      .sendMessage(tabId, { type: 'netflix:probe' }, { frameId: 0 })
+      .catch(() => 'off');
+    if (running !== 'off') return;
+    await ready();
+    await netflixSession('netflix:start', tabId, page.id, () => repository.read(), undefined, true);
+  };
+  const operation = (pendingStarts.get(tabId) ?? Promise.resolve())
+    .then(start)
+    .catch(() => undefined);
+  pendingStarts.set(tabId, operation);
+  void operation.then(() => {
+    if (pendingStarts.get(tabId) === operation) pendingStarts.delete(tabId);
+  });
+}
+chrome.tabs.onUpdated.addListener((_id, change, tab) => {
+  if (change.status === 'complete' || change.url) autoStart(tab);
+});
+function startOpenNetflixTabs(): void {
+  void chrome.tabs
+    .query({ url: NETFLIX_ORIGIN + '/*' })
+    .then((tabs) => tabs.forEach(autoStart))
+    .catch(() => undefined);
+}
+chrome.runtime.onStartup.addListener(startOpenNetflixTabs);
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== 'local' || !changes[NETFLIX_AUTO]) return;
+  if (changes[NETFLIX_AUTO].newValue === true) startOpenNetflixTabs();
+  else
+    void chrome.tabs
+      .query({ url: NETFLIX_ORIGIN + '/*' })
+      .then((tabs) =>
+        Promise.all(
+          tabs
+            .filter((tab) => tab.id !== undefined)
+            .map((tab) =>
+              chrome.tabs
+                .sendMessage(tab.id!, { type: 'netflix:auto-off' }, { frameId: 0 })
+                .catch(() => undefined),
+            ),
+        ),
+      )
+      .catch(() => undefined);
+});
 chrome.permissions.onRemoved.addListener((removed) => {
   if (
     !removed.permissions?.includes('scripting') &&
     !removed.origins?.includes(NETFLIX_ORIGIN + '/*')
   )
     return;
+  void chrome.storage.local.remove(NETFLIX_AUTO).catch(() => undefined);
   // Once host access is gone Chrome withholds tab URLs. Send only a stop
   // signal to installed receivers, without requesting the tabs permission.
   void chrome.tabs

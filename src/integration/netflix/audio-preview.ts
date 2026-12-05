@@ -1,26 +1,31 @@
-import { findMatches } from '../../core/matcher.ts';
-import type { Interval } from '../../core/scheduler.ts';
 import { CueScheduler, MuteGate } from '../../core/scheduler.ts';
-import { activeTerms, parseSettings, record } from '../../core/settings.ts';
-import type { Settings } from '../../core/types.ts';
+import type { Interval } from '../../core/scheduler.ts';
+import { record } from '../../core/settings.ts';
 import { inspectNetflixTitle } from './inspect.ts';
 import type { NetflixAudioBinding } from './inspect.ts';
-import { disconnectSelection, netflixAudioCommand, netflixAudioReport } from './selection.ts';
+import {
+  disconnectSelection,
+  netflixAudioCommand,
+  netflixAudioReport,
+  netflixTimedTrack,
+  netflixMuted,
+} from './selection.ts';
 import type { NetflixAudioStatus } from './status.ts';
 import { normalizeCue, timedLines } from './timed-cues.ts';
-import type { TimedLine } from './timed-cues.ts';
 
 export function installNetflixAudioPreview(): void {
   let status: NetflixAudioStatus = 'off';
   let token = '';
   let generation = 0;
-  let settings: Settings | null = null;
-  let lines: TimedLine[] = [];
   let binding: NetflixAudioBinding | null = null;
+  let session = '';
+  let audioRequested = false;
   let mute: MuteGate | null = null;
   let scheduler: CueScheduler | null = null;
   let pendingIntervals: Interval[] | null = null;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let scheduled = false;
+  let lastMuted = '';
   const watchEvents = [
     'pause',
     'playing',
@@ -48,123 +53,112 @@ export function installNetflixAudioPreview(): void {
     scheduler = null;
     mute = null;
     binding = null;
-    lines = [];
-    settings = null;
-    report(next);
+    session = '';
+    scheduled = false;
+    lastMuted = '';
+    document.dispatchEvent(
+      new CustomEvent(netflixTimedTrack, {
+        detail: { token, clear: true, reason: next, audio: audioRequested },
+      }),
+    );
+    report(audioRequested ? next : 'off');
   }
   function reset(): void {
     stop('changed');
   }
   function tick(): void {
-    const current = binding;
-    const active = scheduler;
     clearTimeout(timer);
-    if (!current || !active) return;
+    if (!binding) return;
     try {
-      if (!current.loaded()) {
-        reset();
-        return;
-      }
-      if (!current.clockAligned() || current.media.seeking) {
-        active.release();
-        report('clock');
-      } else {
-        if (pendingIntervals) {
-          active.setIntervals(pendingIntervals);
-          pendingIntervals = null;
+      if (!binding.loaded()) return reset();
+      if (scheduler) {
+        if (!binding.clockAligned() || binding.media.seeking) {
+          scheduler.release();
+          lastMuted = '';
+          report('clock');
+        } else {
+          if (pendingIntervals) {
+            scheduler.setIntervals(pendingIntervals);
+            pendingIntervals = null;
+          }
+          const muted = scheduler.tick();
+          const key = muted.join(',');
+          if (key && key !== lastMuted)
+            document.dispatchEvent(
+              new CustomEvent(netflixMuted, { detail: { token, session, ids: muted } }),
+            );
+          lastMuted = key;
+          report(!scheduled ? 'loading' : muted.length ? 'muted' : 'active');
         }
-        report(active.tick().length ? 'muted' : 'active');
       }
-      timer = setTimeout(tick, active.delay());
+      timer = setTimeout(tick, scheduler?.delay() ?? 200);
     } catch {
       stop('error');
     }
   }
-  function schedule(): void {
-    if (!binding || !scheduler || !settings?.enabled) return;
-    const terms = activeTerms(settings);
-    const before = settings.beforeMs / 1000;
-    const after = settings.afterMs / 1000;
-    const duration = binding.duration;
-    pendingIntervals = lines.flatMap((cue, index) =>
-      findMatches(cue.text, terms).length
-        ? [
-            {
-              start: Math.max(0, cue.start - before),
-              end: Math.min(duration, cue.end + after),
-              ids: [String(index)],
-            },
-          ]
-        : [],
-    );
-    tick();
-  }
-  async function start(id: string, options: Settings): Promise<void> {
-    if (!options.enabled) return;
+  async function start(id: string, audio: boolean): Promise<void> {
     stop();
-    settings = options;
-    let current: NetflixAudioBinding | null;
-    try {
-      current = inspectNetflixTitle(id, 'binding');
-    } catch {
-      current = null;
-    }
-    if (!current) {
-      stop('track');
-      return;
-    }
+    audioRequested = audio;
     const attempt = generation;
     try {
-      if (!current.clockAligned()) {
-        stop('timing');
-        return;
-      }
-      report('loading');
-      const capture = await inspectNetflixTitle(id, 'audio');
+      const current = inspectNetflixTitle(id, audio ? 'binding' : 'text-binding');
+      if (!current) return stop('track');
+      if (!current.loaded()) return reset();
+      if (!current.clockAligned()) return stop('timing');
+      if (audio) report('loading');
+      const capture = await inspectNetflixTitle(id, audio ? 'audio' : 'text');
       if (attempt !== generation) return;
       if (!capture || capture.timing !== 'sample') {
         const reason = capture?.timing;
-        stop(
+        return stop(
           reason === 'changed' || reason === 'audio-changed'
             ? 'changed'
-            : reason === 'line' || reason === 'masked'
-              ? 'cue'
-              : 'file',
+            : reason === 'pause'
+              ? 'settling'
+              : reason === 'line' || reason === 'masked'
+                ? 'cue'
+                : 'file',
         );
-        return;
       }
-      const cues = await timedLines(capture.caption);
+      const lines = await timedLines(capture.caption);
       if (attempt !== generation) return;
-      const observed = normalizeCue(capture.line);
-      // Confirm the normal player display against the selected file and both
-      // clocks. A repeated line elsewhere in the title is harmless if exactly
-      // one matching cue spans this position. Never apply an inferred offset.
-      const matches = cues.filter(
+      const matches = lines.filter(
         (cue) =>
           cue.start <= capture.media &&
           capture.media < cue.end &&
-          normalizeCue(cue.text) === observed,
+          normalizeCue(cue.text) === normalizeCue(capture.line),
       );
       if (
         capture.player === null ||
         Math.abs(capture.media - capture.player) > 0.35 ||
         matches.length !== 1 ||
-        cues.some((cue) => cue.end > current.duration + 0.5)
-      ) {
-        stop('timing');
-        return;
-      }
-      if (!current.loaded()) {
-        reset();
-        return;
-      }
+        lines.some((cue) => cue.end > current.duration + 0.5)
+      )
+        return stop('timing');
+      if (!current.loaded()) return reset();
       binding = current;
-      lines = cues;
-      mute = new MuteGate(current.media);
-      scheduler = new CueScheduler(current.media, mute);
+      session = crypto.randomUUID();
+      if (audio) {
+        mute = new MuteGate(current.media);
+        scheduler = new CueScheduler(current.media, mute);
+      }
       for (const event of watchEvents) current.media.addEventListener(event, tick);
       for (const event of resetEvents) current.media.addEventListener(event, reset);
-      schedule();
+      document.dispatchEvent(
+        new CustomEvent(netflixTimedTrack, {
+          detail: {
+            token,
+            session,
+            title: id,
+            identity: current.identity,
+            lines,
+            audio,
+            language: capture.audio,
+            seekable: !!current.seek,
+          },
+        }),
+      );
+      tick();
     } catch {
       if (attempt === generation) stop(binding ? 'error' : 'file');
     }
@@ -174,21 +168,68 @@ export function installNetflixAudioPreview(): void {
     try {
       const value = record(event.detail);
       if (typeof value.token !== 'string' || !/^[0-9a-f-]{36}$/.test(value.token)) return;
-      if (value.action === 'start') {
+      if (value.action === 'automatic') {
         if (
-          value.confirmed !== true ||
+          binding ||
+          status === 'loading' ||
           typeof value.id !== 'string' ||
           !/^[1-9]\d{0,15}$/.test(value.id)
         )
           return;
-        const options = parseSettings(value.settings);
+        const englishAudio = inspectNetflixTitle(value.id, 'binding');
+        const audio = englishAudio?.pairedAudio === true;
+        const candidate = englishAudio ?? inspectNetflixTitle(value.id, 'text-binding');
+        if (!candidate?.loaded() || !candidate.clockAligned() || candidate.media.seeking) return;
         token = value.token;
-        void start(value.id, options);
-      } else if (value.token === token && value.action === 'stop') stop();
-      else if (value.token === token && value.action === 'preferences' && settings) {
-        settings = parseSettings(value.settings);
-        if (!settings.enabled) stop();
-        else schedule();
+        event.preventDefault();
+        void start(value.id, audio);
+      } else if (value.action === 'start' || value.action === 'review') {
+        if (
+          (value.action === 'start' && value.confirmed !== true) ||
+          typeof value.id !== 'string' ||
+          !/^[1-9]\d{0,15}$/.test(value.id)
+        )
+          return;
+        token = value.token;
+        void start(value.id, value.action === 'start');
+      } else if (value.token === token) {
+        if (value.action === 'stop') return stop();
+        if (!binding || value.session !== session || !binding.loaded()) return;
+        if (value.action === 'intervals' && scheduler && Array.isArray(value.intervals)) {
+          if (
+            value.intervals.length > 20000 ||
+            !value.intervals.every(
+              (interval: Interval) =>
+                interval &&
+                Number.isFinite(interval.start) &&
+                Number.isFinite(interval.end) &&
+                interval.start >= 0 &&
+                interval.end > interval.start &&
+                interval.end <= binding!.duration &&
+                Array.isArray(interval.ids) &&
+                interval.ids.length === 1 &&
+                typeof interval.ids[0] === 'string' &&
+                interval.ids[0].length <= 256,
+            )
+          )
+            return;
+          scheduled = true;
+          pendingIntervals = value.intervals;
+          tick();
+        } else if (value.action === 'check' && binding.clockAligned()) event.preventDefault();
+        else if (
+          value.action === 'seek' &&
+          typeof value.time === 'number' &&
+          Number.isFinite(value.time) &&
+          value.time >= 0 &&
+          value.time < binding.duration &&
+          binding.seek &&
+          binding.clockAligned()
+        ) {
+          // The isolated MediaSeeker observes completion and times out if the SDK rejects.
+          void Promise.resolve(binding.seek(value.time)).catch(() => undefined);
+          event.preventDefault();
+        }
       }
     } catch {
       stop('error');
@@ -204,5 +245,5 @@ export function installNetflixAudioPreview(): void {
     },
     { once: true },
   );
-  window.addEventListener('pagehide', reset, { once: true });
+  window.addEventListener('pagehide', reset);
 }

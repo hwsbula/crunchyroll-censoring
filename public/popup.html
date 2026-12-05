@@ -34,6 +34,8 @@
         <button id="netflix-toggle" type="button" disabled>
           Start subtitle filtering on this tab
         </button>
+        <button id="netflix-review" type="button" disabled>Load timed matches</button>
+        <p id="netflix-review-status" class="help" role="status"></p>
         <div data-developer hidden>
           <button id="netflix-check" type="button">Check this title</button>
           <p id="netflix-result" class="help" role="status" aria-live="polite">
@@ -83,7 +85,7 @@
           <p id="subtitle-reason">Checking the selected English subtitles…</p>
         </article>
       </section>
-      <p data-playback id="manual-notice" class="manual-notice" hidden>
+      <p id="manual-notice" class="manual-notice" hidden>
         A manual timing adjustment is active for this episode.
         <button id="timing-reset" type="button">Reset adjustment</button>
       </p>
@@ -98,7 +100,7 @@
           matching CC. Hardcoded subtitles cannot be replaced.
         </p>
       </details>
-      <details data-playback class="track-details" id="timing-controls" data-developer hidden>
+      <details class="track-details" id="timing-controls" data-developer hidden>
         <summary>Timing correction (this episode)</summary>
         <p class="help">
           Playback metadata automatically accounts for supported opening promos. Leave the
@@ -119,7 +121,7 @@
         <button id="timing-apply" type="button" disabled>Apply correction</button>
         <p id="timing-status" class="help" role="status">Matching English-dub CC required.</p>
       </details>
-      <section data-playback class="review" aria-labelledby="review-title">
+      <section class="review" aria-labelledby="review-title">
         <div class="review-heading">
           <h2 id="review-title">Detected matches <span id="count">0</span></h2>
           <label class="reveal"

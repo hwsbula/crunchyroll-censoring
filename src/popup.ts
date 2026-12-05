@@ -65,6 +65,7 @@ function renderOccurrences(): void {
     rows,
     state?.settings,
     developerTools,
+    netflixTarget?.id,
     rows.map((row) => now < (row.playbackTime ?? row.time)),
   ]);
   if (signature === nextSignature) return;
@@ -139,7 +140,9 @@ function renderOccurrences(): void {
   element('#empty').hidden = rows.length > 0;
   element('#empty').textContent = player
     ? 'No matches in the loaded English tracks. Check the coverage statuses before watching.'
-    : 'Start a Crunchyroll episode to review its English captions.';
+    : netflixTarget
+      ? 'Load timed matches on a visible English caption line to review this title.'
+      : 'Start a Crunchyroll episode to review its English captions.';
   element('#count').textContent = String(player?.snapshot.total ?? 0);
   const limited = element('#limit');
   limited.hidden = !player || player.snapshot.total <= rows.length;
@@ -235,6 +238,13 @@ function showNetflix(tab: chrome.tabs.Tab | undefined): boolean {
   document.body.classList.toggle('netflix-preview', onTitle);
   return onTitle;
 }
+element('#netflix-review').addEventListener('click', () => {
+  const target = netflixTarget;
+  if (target)
+    void perform(async () => {
+      await send({ type: 'netflix:review', ...target });
+    });
+});
 let netflixRunning = false;
 async function updateNetflix(action: 'start' | 'stop' | 'status'): Promise<void> {
   const target = netflixTarget;
@@ -368,9 +378,19 @@ async function refresh(): Promise<void> {
     setControlState();
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
     if (showNetflix(tab)) {
-      player = null;
+      tabId = tab!.id!;
+      const target = netflixTarget;
       await updateNetflix('status');
       await updateNetflixAudio('status');
+      const data = await send<RoutedPlayer>({ type: 'player:get', tabId }).catch(() => null);
+      if (target !== netflixTarget) return;
+      player = data?.snapshot.episode === target?.id ? data : null;
+      renderPlayer();
+      element<HTMLButtonElement>('#netflix-review').disabled =
+        !state.settings.enabled || netflixAudioRunning;
+      element('#netflix-review-status').textContent = player
+        ? 'Timed captions loaded for this title.'
+        : await send<string>({ type: 'netflix:review-status', ...target });
       message('');
       return;
     }

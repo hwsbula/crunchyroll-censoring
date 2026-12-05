@@ -1,4 +1,4 @@
-import { NETFLIX_CHECK_ACCESS } from './integration/services.ts';
+import { NETFLIX_AUTO, NETFLIX_CHECK_ACCESS } from './integration/services.ts';
 import { canonicalTerm, normalizeTerms, parseState } from './core/settings.ts';
 import { TERM_GROUPS } from './core/terms.ts';
 import type { SavedState } from './core/types.ts';
@@ -333,9 +333,20 @@ chrome.storage.onChanged.addListener((_changes, area) => {
 void load();
 
 const netflixAccess = element<HTMLInputElement>('#netflix-access');
+const netflixAuto = element<HTMLInputElement>('#netflix-auto');
+netflixAuto.addEventListener(
+  'change',
+  () =>
+    void chrome.storage.local
+      .set({ [NETFLIX_AUTO]: netflixAuto.checked })
+      .catch(netflixAccessError),
+);
 async function refreshNetflixAccess(): Promise<void> {
   netflixAccess.checked = await chrome.permissions.contains(NETFLIX_CHECK_ACCESS);
   netflixAccess.disabled = false;
+  netflixAuto.disabled = !netflixAccess.checked;
+  netflixAuto.checked =
+    netflixAccess.checked && (await chrome.storage.local.get(NETFLIX_AUTO))[NETFLIX_AUTO] === true;
 }
 function netflixAccessError(): void {
   element('#netflix-access-status').textContent =

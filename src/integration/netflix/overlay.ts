@@ -1,3 +1,4 @@
+import type { Match } from '../../core/types.ts';
 import { findMatches } from '../../core/matcher.ts';
 import { redactDisplaySegments } from '../caption-display.ts';
 
@@ -9,7 +10,10 @@ type Edit = { source: string; applied: string };
 export class NetflixOverlay {
   private edits = new Map<Text, Edit>();
   private terms: readonly string[] = [];
-  private rendered = new WeakMap<Element, { source: string; output: string[]; parts: string[] }>();
+  private rendered = new WeakMap<
+    Element,
+    { source: string; output: string[]; parts: string[]; policy: string }
+  >();
 
   setTerms(terms: readonly string[]): void {
     this.terms = terms;
@@ -51,7 +55,17 @@ export class NetflixOverlay {
     return Array.from(group.childNodes).every(visit) ? parts : null;
   }
 
-  apply(root: HTMLElement): 'watching' | 'waiting' | 'unsupported' {
+  originalLine(group: Element): string | undefined {
+    return this.parts(group)
+      ?.map((part) => part.source)
+      .join('')
+      .trim();
+  }
+
+  apply(
+    root: HTMLElement,
+    review?: (source: string) => Match[] | null,
+  ): 'watching' | 'waiting' | 'unsupported' {
     const layers = root.querySelectorAll(':scope > .player-timedtext');
     const groups = layers[0]?.children;
     if (layers.length !== 1 || !groups?.length) {
@@ -78,17 +92,21 @@ export class NetflixOverlay {
       const source = strings.join('');
       if (!source.trim()) continue;
       hasText = true;
+      const matches = review?.(source);
+      const policy = matches?.map((m) => m.start + '-' + m.end).join(',') ?? 'terms';
       let cached = this.rendered.get(group);
       if (
         !cached ||
         cached.source !== source ||
+        cached.policy !== policy ||
         cached.parts.length !== parts.length ||
         cached.parts.some((s, i) => s !== strings[i])
       ) {
         cached = {
           source,
+          policy,
           parts: strings,
-          output: redactDisplaySegments(strings, findMatches(source, this.terms)),
+          output: redactDisplaySegments(strings, matches ?? findMatches(source, this.terms)),
         };
         this.rendered.set(group, cached);
       }
