@@ -10,7 +10,8 @@ import {
 } from './shared/protocol.ts';
 import type { RoutedPlayer, Target } from './shared/protocol.ts';
 import type { SavedState, Settings } from './core/types.ts';
-import { episodeId, SITE_ORIGIN } from './integration/metadata.ts';
+import { netflixSession } from './integration/netflix/session.ts';
+import { NETFLIX_ORIGIN, watchPage } from './integration/services.ts';
 import { SettingsSync, SYNC_PREFIX } from './shared/settings-sync.ts';
 import { readSettingsBackup, settingsBackup } from './core/backup.ts';
 import { retryableInitialization } from './shared/recovery.ts';
@@ -56,7 +57,7 @@ function registryMutation(change: (frames: Frame[]) => Frame[]): Promise<void> {
 }
 async function requireTab(tabId: number): Promise<void> {
   const tab = await chrome.tabs.get(tabId);
-  if (!tab.active || !tab.url || new URL(tab.url).origin !== SITE_ORIGIN || !episodeId(tab.url))
+  if (!tab.active || watchPage(tab.url)?.service !== 'crunchyroll')
     throw new Error('Open the popup on the active Crunchyroll episode tab.');
 }
 async function players(tabId: number): Promise<RoutedPlayer[]> {
@@ -137,6 +138,7 @@ async function frameCommand(
 async function broadcast(state: SavedState): Promise<void> {
   const tabs = await chrome.tabs.query({
     url: [
+      NETFLIX_ORIGIN + '/*',
       'https://www.crunchyroll.com/*',
       'https://static.crunchyroll.com/vilos-v2/web/vilos/player.html*',
     ],
@@ -145,12 +147,32 @@ async function broadcast(state: SavedState): Promise<void> {
     tabs
       .filter((tab) => tab.id !== undefined)
       .map((tab) =>
-        chrome.tabs.sendMessage(tab.id!, { type: 'frame:state', state }).catch(() => undefined),
+        chrome.tabs
+          .sendMessage(
+            tab.id!,
+            tab.url?.startsWith(NETFLIX_ORIGIN + '/')
+              ? { type: 'netflix:preferences', revision: state.revision, settings: state.settings }
+              : { type: 'frame:state', state },
+          )
+          .catch(() => undefined),
       ),
   );
 }
 async function handleUi(raw: Record<string, unknown>): Promise<unknown> {
   switch (raw.type) {
+    case 'netflix:start':
+    case 'netflix:stop':
+    case 'netflix:status':
+    case 'netflix:audio-start':
+    case 'netflix:audio-stop':
+    case 'netflix:audio-status':
+      return netflixSession(
+        raw.type,
+        integer(raw.tabId),
+        raw.id,
+        () => repository.read(),
+        raw.confirmed,
+      );
     case 'settings:get':
       return repository.read();
     case 'settings:save': {
@@ -285,4 +307,28 @@ chrome.storage.onChanged.addListener((changes, area) => {
     void ready()
       .then(() => preferences.refresh())
       .catch(() => undefined);
+});
+
+chrome.permissions.onRemoved.addListener((removed) => {
+  if (
+    !removed.permissions?.includes('scripting') &&
+    !removed.origins?.includes(NETFLIX_ORIGIN + '/*')
+  )
+    return;
+  // Once host access is gone Chrome withholds tab URLs. Send only a stop
+  // signal to installed receivers, without requesting the tabs permission.
+  void chrome.tabs
+    .query({})
+    .then((tabs) =>
+      Promise.all(
+        tabs
+          .filter((tab) => tab.id !== undefined)
+          .map((tab) =>
+            chrome.tabs
+              .sendMessage(tab.id!, { type: 'netflix:dispose' }, { frameId: 0 })
+              .catch(() => undefined),
+          ),
+      ),
+    )
+    .catch(() => undefined);
 });

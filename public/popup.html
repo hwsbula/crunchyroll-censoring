@@ -19,7 +19,32 @@
       <label class="toggle"><input id="enabled" type="checkbox" disabled /> Enabled</label>
     </header>
     <main>
-      <section class="connection" aria-label="Player connection">
+      <section id="netflix-preview" class="connection" aria-labelledby="netflix-heading" hidden>
+        <h2 id="netflix-heading">Netflix filtering</h2>
+        <p id="netflix-audio-status" class="help" role="status">
+          Audio filtering unavailable until English audio and matching English CC are checked for
+          this title.
+        </p>
+        <label class="check" id="netflix-dub-confirm">
+          <input id="netflix-dub-match" type="checkbox" />
+          English CC matches the spoken English dialogue on this title.
+        </label>
+        <button id="netflix-audio-toggle" type="button" disabled>Start audio filtering</button>
+        <p id="netflix-subtitle-status" class="help" role="status">Checking this tab…</p>
+        <button id="netflix-toggle" type="button" disabled>
+          Start subtitle filtering on this tab
+        </button>
+        <div data-developer hidden>
+          <button id="netflix-check" type="button">Check this title</button>
+          <p id="netflix-result" class="help" role="status" aria-live="polite">
+            Checks the selected track and caption layer at this moment.
+          </p>
+          <button id="netflix-timing" type="button">Check caption timing</button>
+          <p class="help">Pause on a distinct English CC line without a masked word.</p>
+          <p id="netflix-timing-report" class="help" role="status" aria-live="polite"></p>
+        </div>
+      </section>
+      <section data-playback class="connection" aria-label="Player connection">
         <p id="connection" class="episode">Connecting to the episode…</p>
         <dl class="languages">
           <div>
@@ -42,7 +67,7 @@
           <p id="selected-mode" class="help">Checking the selected audio language…</p>
         </details>
       </section>
-      <section class="coverage" aria-label="Filtering coverage">
+      <section data-playback class="coverage" aria-label="Filtering coverage">
         <article>
           <div class="status-heading">
             <h2>Audio filtering</h2>
@@ -58,11 +83,11 @@
           <p id="subtitle-reason">Checking the selected English subtitles…</p>
         </article>
       </section>
-      <p id="manual-notice" class="manual-notice" hidden>
+      <p data-playback id="manual-notice" class="manual-notice" hidden>
         A manual timing adjustment is active for this episode.
         <button id="timing-reset" type="button">Reset adjustment</button>
       </p>
-      <details class="track-details" data-developer hidden>
+      <details data-playback class="track-details" data-developer hidden>
         <summary>Caption diagnostics</summary>
         <p id="episode"></p>
         <p id="track-summary">Only current, identified English tracks can be filtered.</p>
@@ -73,7 +98,7 @@
           matching CC. Hardcoded subtitles cannot be replaced.
         </p>
       </details>
-      <details class="track-details" id="timing-controls" data-developer hidden>
+      <details data-playback class="track-details" id="timing-controls" data-developer hidden>
         <summary>Timing correction (this episode)</summary>
         <p class="help">
           Playback metadata automatically accounts for supported opening promos. Leave the
@@ -94,7 +119,7 @@
         <button id="timing-apply" type="button" disabled>Apply correction</button>
         <p id="timing-status" class="help" role="status">Matching English-dub CC required.</p>
       </details>
-      <section class="review" aria-labelledby="review-title">
+      <section data-playback class="review" aria-labelledby="review-title">
         <div class="review-heading">
           <h2 id="review-title">Detected matches <span id="count">0</span></h2>
           <label class="reveal"
@@ -110,7 +135,7 @@
       <p id="developer-error" class="status error" role="alert" hidden></p>
     </main>
     <footer>
-      <button id="retry" type="button">Refresh player</button
+      <button data-playback id="retry" type="button">Refresh player</button
       ><button id="settings" type="button" class="primary">Settings</button>
       <p>Independent extension · Coverage depends on available captions</p>
     </footer>

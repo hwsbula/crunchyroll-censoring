@@ -47,7 +47,12 @@ async function buildExtension() {
   });
   await build({
     absWorkingDir: root,
-    entryPoints: { content: 'src/content.ts', player: 'src/integration/crunchyroll.ts' },
+    entryPoints: {
+      content: 'src/content.ts',
+      player: 'src/integration/crunchyroll.ts',
+      'netflix-filter': 'src/integration/netflix/filter.ts',
+      'netflix-selection': 'src/integration/netflix/metadata-bridge.ts',
+    },
     outdir: output,
     bundle: true,
     format: 'iife',

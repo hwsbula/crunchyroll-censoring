@@ -1,3 +1,12 @@
+import { checkNetflixTiming, NetflixTimingError } from './integration/netflix/timing.ts';
+import {
+  netflixAudioStatuses,
+  netflixStatuses,
+  validNetflixAudioStatus,
+  validNetflixStatus,
+} from './integration/netflix/status.ts';
+import { watchPage } from './integration/services.ts';
+import { checkNetflixTitle, netflixAudioSourceLabel } from './integration/netflix/check.ts';
 import { activeTerms, parseState, parseTimingOffset } from './core/settings.ts';
 import { findMatches, redact } from './core/matcher.ts';
 import type { Occurrence, SavedState } from './core/types.ts';
@@ -202,12 +211,169 @@ function renderPlayer(): void {
     'Reload the episode after installing. Only captions for the current episode version are accepted.';
   renderOccurrences();
 }
+let netflixTarget: { tabId: number; id: string } | null = null;
+function showNetflix(tab: chrome.tabs.Tab | undefined): boolean {
+  const page = watchPage(tab?.url);
+  const onTitle = page?.service === 'netflix' && tab?.id !== undefined;
+  if (
+    onTitle
+      ? netflixTarget?.tabId !== tab.id || netflixTarget?.id !== page.id
+      : netflixTarget !== null
+  ) {
+    netflixTarget = onTitle ? { tabId: tab.id!, id: page.id } : null;
+    element<HTMLButtonElement>('#netflix-toggle').disabled = true;
+    element<HTMLInputElement>('#netflix-dub-match').checked = false;
+    element<HTMLButtonElement>('#netflix-audio-toggle').disabled = true;
+    element('#netflix-audio-status').textContent = netflixAudioStatuses.off;
+    element('#netflix-result').textContent =
+      'Checks the selected track and caption layer at this moment.';
+    element<HTMLButtonElement>('#netflix-check').disabled = false;
+    element<HTMLButtonElement>('#netflix-timing').disabled = false;
+    element('#netflix-timing-report').textContent = '';
+  }
+  element('#netflix-preview').hidden = !onTitle;
+  document.body.classList.toggle('netflix-preview', onTitle);
+  return onTitle;
+}
+let netflixRunning = false;
+async function updateNetflix(action: 'start' | 'stop' | 'status'): Promise<void> {
+  const target = netflixTarget;
+  if (!target) return;
+  const result = await send({ type: 'netflix:' + action, ...target });
+  if (target !== netflixTarget) return;
+  if (!validNetflixStatus(result)) throw new Error('Cannot read the Netflix subtitle status.');
+  netflixRunning = result !== 'off';
+  element('#netflix-subtitle-status').textContent = netflixStatuses[result];
+  const button = element<HTMLButtonElement>('#netflix-toggle');
+  if (!netflixRunning) button.textContent = 'Start subtitle filtering on this tab';
+  button.disabled = busy || (!netflixRunning && !state?.settings.enabled);
+  if (!netflixRunning && !state?.settings.enabled)
+    element('#netflix-subtitle-status').textContent = netflixStatuses.disabled;
+}
+element('#netflix-toggle').addEventListener('click', () => {
+  element<HTMLButtonElement>('#netflix-toggle').disabled = true;
+  void perform(() => updateNetflix(netflixRunning ? 'stop' : 'start'));
+});
+let netflixAudioRunning = false;
+const netflixAudioToggle = element<HTMLButtonElement>('#netflix-audio-toggle');
+const netflixDubMatch = element<HTMLInputElement>('#netflix-dub-match');
+function updateAudioButton(): void {
+  netflixAudioToggle.disabled =
+    busy || (!netflixAudioRunning && (!state?.settings.enabled || !netflixDubMatch.checked));
+}
+async function updateNetflixAudio(action: 'start' | 'stop' | 'status'): Promise<void> {
+  const target = netflixTarget;
+  if (!target) return;
+  const result = await send({
+    type: 'netflix:audio-' + action,
+    ...target,
+    confirmed: netflixDubMatch.checked,
+  });
+  if (target !== netflixTarget) return;
+  if (!validNetflixAudioStatus(result)) throw new Error('Cannot read the Netflix audio status.');
+  netflixAudioRunning = ['loading', 'active', 'muted', 'clock'].includes(result);
+  if (netflixRunning)
+    element('#netflix-toggle').textContent = netflixAudioRunning
+      ? 'Stop audio and subtitle filtering'
+      : 'Stop subtitle filtering';
+  element('#netflix-audio-status').textContent = state?.settings.enabled
+    ? netflixAudioStatuses[result]
+    : 'Audio filtering is disabled in extension settings.';
+  element('#netflix-dub-confirm').hidden = netflixAudioRunning || !state?.settings.enabled;
+  netflixAudioToggle.textContent = netflixAudioRunning
+    ? 'Stop audio filtering'
+    : 'Start audio filtering';
+  updateAudioButton();
+}
+netflixDubMatch.addEventListener('change', updateAudioButton);
+netflixAudioToggle.addEventListener('click', () => {
+  netflixAudioToggle.disabled = true;
+  void perform(async () => {
+    try {
+      await updateNetflixAudio(netflixAudioRunning ? 'stop' : 'start');
+    } finally {
+      netflixDubMatch.checked = false;
+    }
+  });
+});
+element('#netflix-check').addEventListener('click', () => {
+  const target = netflixTarget;
+  if (!target || !developerTools) return;
+  const output = element('#netflix-result');
+  const button = element<HTMLButtonElement>('#netflix-check');
+  button.disabled = true;
+  output.textContent = 'Reading the current Netflix player…';
+  void checkNetflixTitle(target.tabId, target.id)
+    .then((info) => {
+      if (target !== netflixTarget) return;
+      const kind = {
+        off: 'Off',
+        cc: 'closed captions',
+        subtitles: 'subtitles',
+        image: 'image-based',
+        forced: 'forced narrative',
+        unknown: 'type unknown',
+      }[info.kind];
+      const subs = info.kind === 'off' ? kind : languageName(info.subtitles) + ' (' + kind + ')';
+      const cc = info.englishCC === null ? 'unknown' : info.englishCC ? 'yes' : 'no';
+      const layer = info.textLayer ? 'seen' : 'not observed during this check';
+      const native = {
+        unavailable: 'unavailable',
+        'none-ahead': 'no future cue seen',
+        ahead: 'future cues exposed',
+      }[info.nativeCues];
+      output.textContent = [
+        `Audio: ${languageName(info.audio)} (${netflixAudioSourceLabel(info.audioSource)}).`,
+        `Selected subtitles: ${subs}.`,
+        `English text CC listed: ${cc}.`,
+        `Subtitle text container: ${layer}.`,
+        `Matching browser text track: ${native}.`,
+      ].join(' ');
+    })
+    .catch(() => {
+      if (target === netflixTarget)
+        output.textContent =
+          'Could not verify this title. Check Netflix access in Settings, start playback and try again.';
+    })
+    .finally(() => {
+      if (target === netflixTarget) button.disabled = false;
+    });
+});
+element('#netflix-timing').addEventListener('click', () => {
+  const target = netflixTarget;
+  if (!target || !developerTools) return;
+  const button = element<HTMLButtonElement>('#netflix-timing');
+  const result = element('#netflix-timing-report');
+  button.disabled = true;
+  result.textContent = 'Comparing the current line with the selected English CC file…';
+  void checkNetflixTiming(target.tabId, target.id)
+    .then((report) => {
+      if (target === netflixTarget) result.textContent = report;
+    })
+    .catch((error: unknown) => {
+      if (target === netflixTarget)
+        result.textContent =
+          error instanceof NetflixTimingError
+            ? error.message
+            : 'The timing check could not be completed. Pause and try again.';
+    })
+    .finally(() => {
+      if (target === netflixTarget) button.disabled = false;
+    });
+});
 async function refresh(): Promise<void> {
   if (busy) return;
   try {
     state = parseState(await send({ type: 'settings:get' }));
     setControlState();
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    if (showNetflix(tab)) {
+      player = null;
+      await updateNetflix('status');
+      await updateNetflixAudio('status');
+      message('');
+      return;
+    }
     tabId = tab?.id ?? null;
     if (tabId === null) throw new Error('No active tab was found.');
     player = await send<RoutedPlayer>({ type: 'player:get', tabId });

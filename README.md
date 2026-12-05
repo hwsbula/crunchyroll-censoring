@@ -90,7 +90,11 @@ After installing an extension update, reload the Crunchyroll page once so it rec
 
 Captions and playback logs are processed in page memory. Preferences and hashed occurrence exceptions are stored locally; only saved preferences and word choices are offered to Chrome Sync. There is no developer backend, analytics, cloud transcription, or microphone access.
 
-The extension uses the **storage** permission and host access to Crunchyroll's desktop site and its identified embedded player path. It does not bypass subscriptions or access controls. Read the [privacy policy](docs/PRIVACY.md) for retention, deletion, sync, and backup details.
+The extension requires **storage** and host access to Crunchyroll's desktop site and its identified embedded player path. The Netflix preview requests optional **scripting** and Netflix site access when enabled. It does not bypass subscriptions or access controls. Read the [privacy policy](docs/PRIVACY.md) for retention, deletion, sync, and backup details.
+
+## Netflix development preview
+
+Enable **Allow Netflix preview access on this device** under **Settings → Developer tools**. On a Netflix watch page, select English or English CC, open the popup, and choose **Start subtitle filtering on this tab**. The preview masks matching words in the supported text layer. For the audio preview, select English dialogue audio and matching English CC. Pause on a line that matches the spoken dialogue, confirm the match in the popup, then choose **Start audio filtering**. Audio setup applies to the current title. Netflix timestamped occurrence review is pending. See the [setup, implementation prompt and plan](docs/NETFLIX.md).
 
 ## Development
 

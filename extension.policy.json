@@ -1,9 +1,9 @@
 {
   "permissions": ["storage"],
-  "optional_permissions": [],
+  "optional_permissions": ["scripting"],
   "host_permissions": [
     "https://www.crunchyroll.com/*",
     "https://static.crunchyroll.com/vilos-v2/web/vilos/player.html*"
   ],
-  "optional_host_permissions": []
+  "optional_host_permissions": ["https://www.netflix.com/*"]
 }

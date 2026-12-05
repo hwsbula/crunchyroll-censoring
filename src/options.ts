@@ -1,3 +1,4 @@
+import { NETFLIX_CHECK_ACCESS } from './integration/services.ts';
 import { canonicalTerm, normalizeTerms, parseState } from './core/settings.ts';
 import { TERM_GROUPS } from './core/terms.ts';
 import type { SavedState } from './core/types.ts';
@@ -330,3 +331,36 @@ chrome.storage.onChanged.addListener((_changes, area) => {
   if (area === 'sync' || area === 'local') void refreshSync().catch(() => undefined);
 });
 void load();
+
+const netflixAccess = element<HTMLInputElement>('#netflix-access');
+async function refreshNetflixAccess(): Promise<void> {
+  netflixAccess.checked = await chrome.permissions.contains(NETFLIX_CHECK_ACCESS);
+  netflixAccess.disabled = false;
+}
+function netflixAccessError(): void {
+  element('#netflix-access-status').textContent =
+    'Chrome could not update Netflix access. Check the extension’s site permissions.';
+}
+netflixAccess.addEventListener('change', () => {
+  const enable = netflixAccess.checked;
+  netflixAccess.disabled = true;
+  // Keep request() directly in the user gesture. Chrome owns the local grant.
+  const change = enable
+    ? chrome.permissions.request(NETFLIX_CHECK_ACCESS)
+    : chrome.permissions.remove(NETFLIX_CHECK_ACCESS);
+  void change
+    .then((granted) => {
+      element('#netflix-access-status').textContent = enable
+        ? granted
+          ? 'Open a playing Netflix title and choose Start subtitle filtering on this tab.'
+          : 'Permission declined. Netflix checks are off.'
+        : 'Netflix player checks are off.';
+    })
+    .catch(netflixAccessError)
+    .finally(() => refreshNetflixAccess().catch(netflixAccessError));
+});
+chrome.permissions.onAdded.addListener(() => void refreshNetflixAccess().catch(netflixAccessError));
+chrome.permissions.onRemoved.addListener(
+  () => void refreshNetflixAccess().catch(netflixAccessError),
+);
+void refreshNetflixAccess().catch(netflixAccessError);

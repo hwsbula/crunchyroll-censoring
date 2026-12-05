@@ -1,6 +1,6 @@
 import { test, expect, chromium } from '@playwright/test';
 import type { BrowserContext, Page, Worker } from '@playwright/test';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import type { RoutedPlayer } from '../../src/shared/protocol.ts';
@@ -22,14 +22,14 @@ const bitmovinScript = await readFile(join(fixtureRoot, 'bitmovin.js'), 'utf8');
 const frameParent =
   '<!doctype html><title>Frame fixture</title><script src="/fixture-parent.js" defer></script><h1>Cross-origin player fixture</h1><button id="prime">Load parent metadata</button><button id="replace">Replace player frame</button><p id="ready">Not loaded</p><iframe title="Synthetic Vilos frame" src="https://static.crunchyroll.com/vilos-v2/web/vilos/player.html" width="1000" height="720"></iframe>';
 const frameParentScript = `document.querySelector('#prime').onclick=async()=>{await fetch('/content/v2/cms/objects/TESTEN?fixture=english');await fetch('/playback/v4/TESTEN/web/chrome/play?fixture=english');document.querySelector('#ready').textContent='Metadata ready';};document.querySelector('#replace').onclick=()=>{const frame=document.querySelector('iframe');const next=frame.cloneNode();frame.replaceWith(next);};`;
-async function launch(profile?: string) {
+async function launch(profile?: string, extensionPath = resolve('dist')) {
   const directory = profile ?? (await mkdtemp(join(tmpdir(), 'quietroll-e2e-')));
   const executablePath = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH;
   const context = await chromium.launchPersistentContext(join(directory, 'profile'), {
     ...(executablePath ? { executablePath } : { channel: 'chromium' }),
     headless: true,
     viewport: { width: 1100, height: 850 },
-    args: [`--disable-extensions-except=${resolve('dist')}`, `--load-extension=${resolve('dist')}`],
+    args: [`--disable-extensions-except=${extensionPath}`, `--load-extension=${extensionPath}`],
   });
   const errors: string[] = [];
   const observe = (page: Page): void => {
@@ -2109,4 +2109,495 @@ test('timestamp seek keeps SDK controls in sync so paused playback resumes and p
   } finally {
     await extension.cleanup();
   }
+});
+
+test('Netflix check is opt-in and the production manifest grants no automatic Netflix injection', async () => {
+  const extension = await launch();
+  try {
+    const options = await extension.context.newPage();
+    await options.goto(`chrome-extension://${extension.id}/options.html`);
+    await expect(options.locator('#netflix-access')).toBeHidden();
+    await options.locator('#developer-tools').check();
+    await expect(options.locator('#netflix-access')).toBeEnabled();
+    await expect(options.locator('#netflix-access')).not.toBeChecked();
+    const manifest = await extension.worker.evaluate(() => chrome.runtime.getManifest());
+    expect(manifest.optional_host_permissions).toEqual(['https://www.netflix.com/*']);
+    expect(manifest.optional_permissions).toEqual(['scripting']);
+    expect(manifest.content_scripts?.flatMap((s) => s.matches)).not.toContain(
+      'https://www.netflix.com/*',
+    );
+    expect(
+      await extension.worker.evaluate(() =>
+        chrome.permissions.contains({
+          permissions: ['scripting'],
+          origins: ['https://www.netflix.com/*'],
+        }),
+      ),
+    ).toBe(false);
+  } finally {
+    await extension.cleanup();
+  }
+});
+
+async function withNetflixPlayer(
+  run: (players: { page: Page; popup: Page; options: Page }) => Promise<void>,
+) {
+  const directory = await mkdtemp(join(tmpdir(), 'netflix-check-'));
+  const ext = join(directory, 'extension');
+  const profile = join(directory, 'browser');
+  // Seed the isolated browser profile with a granted optional permission. Chromium
+  // retains a grant when an unpacked extension downgrades it from required to optional.
+  // All assertions below exercise the original built manifest and Chrome's real APIs.
+  try {
+    await cp(resolve('dist'), ext, { recursive: true });
+    const filename = join(ext, 'manifest.json');
+    const original = await readFile(filename, 'utf8');
+    const manifest = JSON.parse(original) as chrome.runtime.ManifestV3;
+    manifest.version = '0.0.1';
+    manifest.permissions!.push(...manifest.optional_permissions!);
+    manifest.host_permissions!.push(...manifest.optional_host_permissions!);
+    delete manifest.optional_permissions;
+    delete manifest.optional_host_permissions;
+    await writeFile(filename, JSON.stringify(manifest));
+    const seed = await launch(profile, ext);
+    await seed.cleanup(false);
+    await writeFile(filename, original);
+    const extension = await launch(profile, ext);
+    try {
+      const options = await extension.context.newPage();
+      await options.goto(`chrome-extension://${extension.id}/options.html`);
+      await options.locator('#developer-tools').check();
+      await expect(options.locator('#netflix-access')).toBeChecked();
+      const script = await readFile(join(fixtureRoot, 'netflix.js'), 'utf8');
+      await extension.context.route('https://www.netflix.com/**', (route) =>
+        route.fulfill({
+          contentType: 'text/html',
+          body: `<p id="title">deer</p><div id="123"><video muted></video><div class="player-timedtext"><div class="player-timedtext-text-container"><span><span>-A deer.</span><span style="color:white"><br>-Yes, a deer!</span></span></div></div></div><script>${script}</script>`,
+        }),
+      );
+      const page = await extension.context.newPage();
+      await page.goto('https://www.netflix.com/watch/123');
+      // openPopup expects the connected Crunchyroll controls. Use the Netflix UI here.
+      const popup = await extension.context.newPage();
+      await popup.goto(`chrome-extension://${extension.id}/popup.html`);
+      await activeTab(extension.worker, page);
+      await expect(popup.locator('#netflix-preview')).toBeVisible();
+      await expect(popup.locator('#netflix-preview')).toContainText('Audio filtering unavailable');
+      await expect(popup.locator('#occurrences')).toBeHidden();
+      await run({ page, popup, options });
+    } finally {
+      await extension.cleanup();
+    }
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+}
+
+test('Netflix check reads only the active title, detects stale players and respects revoked access', async () => {
+  await withNetflixPlayer(async ({ page, popup, options }) => {
+    // Drive the directly opened popup in the background so the fixture stays active.
+    const check = () =>
+      popup.locator('#netflix-check').evaluate((b: HTMLButtonElement) => b.click());
+    // A caption appears while a check is already waiting between lines.
+    await page.evaluate(() => {
+      const layer = document.querySelector('.player-timedtext')!;
+      const root = layer.parentElement!;
+      layer.remove();
+      setTimeout(() => root.append(layer), 1200);
+    });
+    await check();
+    await expect(popup.locator('#netflix-result')).toContainText('Subtitle text container: seen');
+    await expect(popup.locator('#netflix-result')).toContainText(/English.*\(subtitles\)/);
+    await expect(popup.locator('#netflix-result')).toContainText('English text CC listed: yes');
+    await expect(popup.locator('#netflix-result')).toContainText('Audio: Not identified');
+    await expect(page.locator('video')).toHaveJSProperty('muted', true);
+    await expect(page.locator('.player-timedtext')).toHaveText('-A deer.-Yes, a deer!');
+    await expect(popup.locator('#netflix-result')).toContainText(
+      'Matching browser text track: unavailable',
+    );
+    await page.evaluate(() => {
+      document.dispatchEvent(new Event('fixture-japanese'));
+    });
+    await check();
+    await expect(popup.locator('#netflix-result')).toContainText('Audio: Japanese');
+    await expect(popup.locator('#netflix-result')).toContainText('future cues exposed');
+    await expect(popup.locator('#netflix-result')).toContainText('English text CC listed: no');
+    for (const [event, expected] of [
+      ['off', 'Selected subtitles: Off'],
+      ['image', 'image-based'],
+      ['forced', 'forced narrative'],
+    ] as const) {
+      await page.evaluate((name) => {
+        document.dispatchEvent(new Event('fixture-' + name));
+      }, event);
+      await check();
+      await expect(popup.locator('#netflix-result')).toContainText(expected);
+      await expect(popup.locator('#netflix-result')).toContainText(
+        'Matching browser text track: unavailable',
+      );
+    }
+    await page.evaluate(() => {
+      document.dispatchEvent(new Event('fixture-ambiguous'));
+    });
+    await check();
+    await expect(popup.locator('#netflix-result')).toContainText('Could not verify');
+    await page.evaluate(() => history.pushState({}, '', '/watch/678'));
+    await expect(popup.locator('#netflix-result')).toContainText('at this moment');
+    await check();
+    await expect(popup.locator('#netflix-result')).toContainText('Could not verify this title');
+    await options.locator('#netflix-access').uncheck();
+    await expect(options.locator('#netflix-access-status')).toContainText('checks are off');
+    await expect(popup.locator('#netflix-preview')).toBeHidden();
+  });
+});
+
+test('Netflix subtitle preview masks styled spans before paint, restores originals and follows track and title changes', async () => {
+  await withNetflixPlayer(async ({ page, popup, options }) => {
+    const layer = page.locator('.player-timedtext');
+    const check = popup.locator('#netflix-toggle');
+    const click = async () => {
+      await expect(check).toBeEnabled();
+      await check.evaluate((b: HTMLButtonElement) => b.click());
+    };
+    async function saveTerms(value: string) {
+      await options.locator('#custom').fill(value);
+      await options
+        .locator('#settings-form')
+        .evaluate((form: HTMLFormElement) => form.requestSubmit());
+      await expect(options.locator('#status')).toContainText('saved', { ignoreCase: true });
+    }
+    await page.evaluate(() => {
+      document.dispatchEvent(new Event('fixture-japanese'));
+      document.querySelector('video')!.muted = false;
+      document.querySelector('video')!.volume = 0.37;
+    });
+    await saveTerms('deer');
+    await expect(layer).toHaveText('-A deer.-Yes, a deer!');
+    await click();
+    await expect(check).toHaveText('Stop subtitle filtering');
+    await expect(layer).toHaveText('-A ****.-Yes, a ****!');
+    await expect(page.locator('#title')).toHaveText('deer');
+    await expect(layer.locator('br')).toHaveCount(1);
+    await expect(layer.locator('span[style]')).toHaveCSS('color', 'rgb(255, 255, 255)');
+    await popup.close();
+    await saveTerms('red deer');
+    await expect(layer).toHaveText('-A deer.-Yes, a deer!');
+    const paint = await page.evaluate(
+      () =>
+        new Promise<string>((resolve) => {
+          const spans = document.querySelectorAll('.player-timedtext span > span');
+          spans[0]!.firstChild!.textContent = 'A red';
+          spans[1]!.lastChild!.textContent = 'deer!';
+          requestAnimationFrame(() =>
+            resolve(document.querySelector('.player-timedtext')!.textContent),
+          );
+        }),
+    );
+    expect(paint).toBe('A ****!');
+    await page.evaluate(() => document.dispatchEvent(new Event('fixture-spanish')));
+    await expect(layer).toHaveText('A reddeer!');
+    await page.evaluate(() => document.dispatchEvent(new Event('fixture-english-cc')));
+    // Until a fresh cue arrives, the previous language's line stays untouched.
+    await expect(layer).toHaveText('A reddeer!');
+    await page.evaluate(() => {
+      const span = document.querySelector('.player-timedtext span > span')!;
+      span.textContent = 'Another red';
+    });
+    await expect(layer).toHaveText('Another ****!');
+    await page.evaluate(() => document.dispatchEvent(new Event('fixture-next-title')));
+    await expect(layer).toHaveText('Another reddeer!');
+    await page.evaluate(() => {
+      document.querySelector('.player-timedtext span > span')!.textContent = 'Fresh red';
+    });
+    await expect(layer).toHaveText('Fresh ****!');
+    await expect(page.locator('video')).toHaveJSProperty('muted', false);
+    await expect(page.locator('video')).toHaveJSProperty('volume', 0.37);
+    await options.locator('#netflix-access').uncheck();
+    await expect(layer).toHaveText('Fresh reddeer!');
+  });
+});
+
+test('Netflix preview stops cleanly and declines unknown caption markup', async () => {
+  await withNetflixPlayer(async ({ page, popup }) => {
+    const button = popup.locator('#netflix-toggle');
+    const toggle = async () => {
+      await expect(button).toBeEnabled();
+      await button.evaluate((b: HTMLButtonElement) => b.click());
+    };
+    // The reported live case has English CC and no native text or audio track.
+    await page.evaluate(() => document.dispatchEvent(new Event('fixture-english-cc')));
+    const layer = page.locator('.player-timedtext');
+    await layer
+      .locator('span > span')
+      .first()
+      .evaluate((el) => {
+        el.textContent = 'Damn!';
+      });
+    await toggle();
+    await expect(layer).toContainText('****!');
+    await expect(button).toHaveText('Stop subtitle filtering');
+    await layer.evaluate((el) => {
+      el.append(document.createElement('canvas'));
+    });
+    await expect(layer).toContainText('Damn!');
+    await expect(popup.locator('#netflix-subtitle-status')).toContainText(
+      'unavailable for this player layout',
+    );
+    await layer.locator('canvas').evaluate((el) => el.remove());
+    await expect(layer).toContainText('****!');
+    await popup.locator('#enabled').evaluate((el: HTMLInputElement) => el.click());
+    await expect(layer).toContainText('Damn!');
+    await expect(popup.locator('#netflix-subtitle-status')).toContainText('disabled');
+    await popup.locator('#enabled').evaluate((el: HTMLInputElement) => el.click());
+    await expect(layer).toContainText('****!');
+    await toggle();
+    await expect(layer).toContainText('Damn!');
+    await expect(button).toHaveText('Start subtitle filtering on this tab');
+  });
+});
+
+test('Netflix caption timing reads only the active selected CC and compares both clocks', async () => {
+  await withNetflixPlayer(async ({ page, popup }) => {
+    const result = popup.locator('#netflix-timing-report');
+    const sample = () =>
+      popup.locator('#netflix-timing').evaluate((button: HTMLButtonElement) => button.click());
+    const hits: string[] = [];
+    let respond: () => Promise<void> = async () => {};
+    let releaseRead: (() => void) | undefined;
+    let originalEnd = '16000000t';
+    const xml =
+      () => `<tt xmlns="http://www.w3.org/ns/ttml" xmlns:n="http://www.w3.org/ns/ttml#parameter" n:tickRate="10000000">
+     <body><div><p begin="10000000t" end="${originalEnd}">-A deer.<br/>-Yes, a deer!</p>
+     <p begin="00:02:33.500" dur="2s">A completely different caption.</p></div></body>
+     </tt>`;
+    await page.route('https://caption-fixture.nflxvideo.net/**', async (route) => {
+      hits.push(new URL(route.request().url()).pathname);
+      await respond();
+      await route.fulfill({
+        contentType: 'application/ttml+xml',
+        headers: { 'Access-Control-Allow-Origin': 'https://www.netflix.com' },
+        body: xml(),
+      });
+    });
+    await sample();
+    await expect(result).toContainText('Select English closed captions');
+    expect(hits).toEqual([]);
+    await page.evaluate(() => {
+      document.dispatchEvent(new Event('fixture-timing'));
+      document.dispatchEvent(new Event('fixture-selected-english-audio'));
+    });
+    await sample();
+    await expect(result).toContainText('Selected English CC cue 1.000 s–1.600 s.');
+    await expect(result).toContainText('Video 1.125 s. Netflix player 19.125 s.');
+    await expect(result).toContainText('Video time is inside the cue.');
+    await expect(result).toContainText('Selected audio en-GB (Netflix player).');
+    expect(hits).toEqual(['/selected']);
+    await expect(page.locator('video')).toHaveJSProperty('muted', true);
+    await page.evaluate(() => {
+      const layer = document.querySelector('.player-timedtext-text-container')!;
+      layer.textContent = 'A completely different caption.';
+      Object.defineProperty(document.querySelector('video'), 'currentTime', {
+        configurable: true,
+        value: 173.5,
+      });
+    });
+    originalEnd = '1.6s';
+    await sample();
+    await expect(result).toContainText('Selected English CC cue 153.500 s–155.500 s.');
+    await expect(result).toContainText('Video time is 18.000 s after the cue.');
+    respond = () =>
+      new Promise<void>((resolve) => {
+        releaseRead = resolve;
+      });
+    await sample();
+    await expect.poll(() => hits.length).toBe(3);
+    await page.evaluate(() =>
+      document.dispatchEvent(new Event('fixture-selected-english-description')),
+    );
+    releaseRead?.();
+    await expect(result).toContainText('selected audio track changed');
+
+    await sample();
+    await expect.poll(() => hits.length).toBe(4);
+    await page.evaluate(() => document.dispatchEvent(new Event('fixture-spanish')));
+    releaseRead?.();
+    await expect(result).toContainText('subtitle track or playback position changed');
+  });
+});
+
+test('Netflix caption timing recognizes player file profiles and uses completed requests to resolve variants', async () => {
+  await withNetflixPlayer(async ({ page, popup }) => {
+    const report = popup.locator('#netflix-timing-report');
+    const sample = () =>
+      popup.locator('#netflix-timing').evaluate((button: HTMLButtonElement) => button.click());
+    const dispatch = (name: string) =>
+      page.evaluate((name) => document.dispatchEvent(new Event(name)), name);
+    const hits: string[] = [];
+    await page.route('https://caption-fixture.nflxvideo.net/**', async (route) => {
+      const url = new URL(route.request().url());
+      hits.push(url.pathname + url.search);
+      await route.fulfill({
+        contentType: 'application/ttml+xml',
+        headers: { 'Access-Control-Allow-Origin': 'https://www.netflix.com' },
+        body: '<tt xmlns="http://www.w3.org/ns/ttml"><body><div><p begin="1s" end="2s">-A deer.<br/>-Yes, a deer!</p></div></body></tt>',
+      });
+    });
+    await dispatch('fixture-english-cc');
+    await sample();
+    await expect(report).toContainText('without a usable track ID');
+    await dispatch('fixture-profile-timing');
+    await sample();
+    await expect(report).toContainText('multiple files');
+    expect(hits).toEqual([]);
+
+    await page.evaluate(async () => {
+      await fetch('https://caption-fixture.nflxvideo.net/video').then((response) =>
+        response.text(),
+      );
+      await fetch('https://caption-fixture.nflxvideo.net/requested?signature=fixture').then(
+        (response) => response.text(),
+      );
+    });
+    await expect
+      .poll(() =>
+        page.evaluate(() =>
+          performance
+            .getEntriesByType('resource')
+            .some((entry) => entry.name.includes('/requested?')),
+        ),
+      )
+      .toBe(true);
+    await sample();
+    await expect(report).toContainText('Selected English CC cue 1.000 s–2.000 s.');
+    await expect(report).not.toContainText('signature');
+    expect(hits).toEqual([
+      '/video',
+      '/requested?signature=fixture',
+      '/requested?signature=fixture',
+    ]);
+
+    await dispatch('fixture-profile-unavailable');
+    await sample();
+    await expect(report).toContainText('No caption file was exposed');
+    await dispatch('fixture-profile-untrusted');
+    await sample();
+    await expect(report).toContainText('unsupported resource address');
+    expect(hits).toHaveLength(3);
+  });
+});
+
+test('Netflix reads audio language from the selected player and reports browser conflicts', async () => {
+  await withNetflixPlayer(async ({ page, popup }) => {
+    const report = popup.locator('#netflix-result');
+    const check = () =>
+      popup.locator('#netflix-check').evaluate((button: HTMLButtonElement) => button.click());
+    const select = (name: string) =>
+      page.evaluate((name) => document.dispatchEvent(new Event(name)), name);
+    await select('fixture-selected-japanese-audio');
+    await check();
+    await expect(report).toContainText('Audio: Japanese (Netflix player).');
+    await expect(report).toContainText(/Selected subtitles:.*English/);
+    await select('fixture-selected-english-audio');
+    await check();
+    await expect(report).toContainText('Audio: British English (Netflix player).');
+    await select('fixture-japanese');
+    await check();
+    await expect(report).toContainText('Audio: Not identified (conflicting audio metadata).');
+  });
+});
+
+test('Netflix audio preview schedules verified cues and releases on clock, track and episode changes', async () => {
+  await withNetflixPlayer(async ({ page, popup, options }) => {
+    const audioButton = popup.locator('#netflix-audio-toggle');
+    const checkbox = popup.locator('#netflix-dub-match');
+    const report = popup.locator('#netflix-audio-status');
+    const video = page.locator('video');
+    const dispatch = (name: string) =>
+      page.evaluate((name) => document.dispatchEvent(new Event(name)), name);
+    let fetches = 0;
+    await page.route('https://caption-fixture.nflxvideo.net/**', async (route) => {
+      fetches++;
+      await route.fulfill({
+        contentType: 'text/vtt',
+        headers: { 'Access-Control-Allow-Origin': 'https://www.netflix.com' },
+        body: 'WEBVTT\n\n00:00:01.000 --> 00:00:02.000\n-A deer.\n-Yes, a deer!\n\n00:00:03.000 --> 00:00:06.000\nDamn!\n\n00:00:08.000 --> 00:00:12.000\nA bad peach.\n',
+      });
+    });
+    const seek = (time: number, play: boolean) =>
+      video.evaluate(
+        async (node: HTMLVideoElement, { time, play }) => {
+          node.pause();
+          await new Promise<void>((resolve) => {
+            node.addEventListener('seeked', () => resolve(), { once: true });
+            node.currentTime = time;
+          });
+          if (play) await node.play();
+        },
+        { time, play },
+      );
+    const start = async () => {
+      await checkbox.evaluate((node: HTMLInputElement) => node.click());
+      await expect(audioButton).toBeEnabled();
+      await audioButton.evaluate((node: HTMLButtonElement) => node.click());
+    };
+    await expect(audioButton).toBeDisabled();
+    await dispatch('fixture-audio-playback');
+    await expect
+      .poll(() => video.evaluate((node: HTMLVideoElement) => node.readyState))
+      .toBeGreaterThan(2);
+    await video.evaluate((node: HTMLVideoElement) => {
+      node.muted = false;
+      node.volume = 0.37;
+    });
+    await seek(1.25, false);
+    await dispatch('fixture-selected-japanese-audio');
+    await start();
+    await expect(report).toContainText('Select English dialogue audio');
+    expect(fetches).toBe(0);
+    await dispatch('fixture-selected-english-audio');
+    await start();
+    await expect(report).toContainText('Audio filtering active');
+    await expect(video).toHaveJSProperty('muted', false);
+    await seek(3.25, true);
+    await expect(video).toHaveJSProperty('muted', true);
+    await dispatch('fixture-different-clock');
+    await expect(video).toHaveJSProperty('muted', false);
+    await expect(report).toContainText('clocks differ');
+    await dispatch('fixture-aligned-clock');
+    await expect(video).toHaveJSProperty('muted', true);
+    // An explicit player mute choice inside a censored cue lasts past the cue.
+    await video.evaluate((node: HTMLVideoElement) => {
+      node.muted = true;
+    });
+    await seek(8.3, true);
+    await expect(video).toHaveJSProperty('muted', true);
+    await video.evaluate((node: HTMLVideoElement) => {
+      node.muted = false;
+    });
+    await expect(video).toHaveJSProperty('muted', false);
+    // Live settings are applied on the current title.
+    await options.locator('#custom').fill('peach');
+    await options
+      .locator('#settings-form')
+      .evaluate((form: HTMLFormElement) => form.requestSubmit());
+    await expect(video).toHaveJSProperty('muted', true);
+    await dispatch('fixture-selected-japanese-audio');
+    await expect(video).toHaveJSProperty('muted', false);
+    await expect(video).toHaveJSProperty('volume', 0.37);
+    await expect(report).toContainText('title, tracks or video changed');
+    await expect(popup.locator('#netflix-subtitle-status')).toContainText(
+      'Filtering the displayed English subtitles',
+    );
+
+    await dispatch('fixture-selected-english-audio');
+    await seek(1.6, false);
+    await start();
+    await expect(report).toContainText('Audio filtering active');
+    await seek(3.25, true);
+    await expect(video).toHaveJSProperty('muted', true);
+    await dispatch('fixture-next-title');
+    await expect(video).toHaveJSProperty('muted', false);
+    await expect(report).toContainText('title, tracks or video changed');
+    await expect(audioButton).toBeDisabled();
+  });
 });
