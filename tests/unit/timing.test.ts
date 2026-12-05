@@ -219,6 +219,29 @@ void test('timing guard uses sustained advancing playback, ignores pauses/seeks/
   assert.equal(guard.observe(cue, media, 6700), false);
 });
 
+void test('manual correction accepts captions on either supported clock and still detects sustained mismatch', async () => {
+  const cue = (await fixture()).tracks[0]!.document.cues[0]!;
+  const media = new Media();
+  const guard = new CaptionTimingGuard();
+  const metadataOffset = 19;
+  const audioOffset = 23;
+
+  for (const offset of [metadataOffset, audioOffset]) {
+    guard.reset();
+    media.at(cue.start + offset);
+    assert.equal(guard.observe(cue, media, 0, audioOffset, metadataOffset), false);
+    media.at(cue.start + offset + 0.6);
+    assert.equal(guard.observe(cue, media, 600, audioOffset, metadataOffset), false);
+  }
+
+  media.at(190);
+  assert.equal(guard.observe(cue, media, 1200, audioOffset, metadataOffset), false);
+  media.at(190.6);
+  assert.equal(guard.observe(cue, media, 1800, audioOffset + 0.1, metadataOffset), false);
+  media.at(191.2);
+  assert.equal(guard.observe(cue, media, 2400, audioOffset + 0.1, metadataOffset), true);
+});
+
 void test('snapshot validation rejects forged timing reports', async (t) => {
   const engine = new FilterEngine(freshState());
   t.after(() => engine.detach());
