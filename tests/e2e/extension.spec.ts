@@ -1394,12 +1394,13 @@ test('stitched promo metadata aligns native muting, text, popup seeks and autopl
     await media(page, 19.2, true);
     await expect(page.locator('#sequence')).toHaveText('2');
     await media(page, 8.2, true);
-    await expect(nextPopup.locator('#audio-phase')).toHaveAttribute('data-phase', 'disabled');
     expect(await page.locator('video').evaluate((v: HTMLVideoElement) => v.muted)).toBe(false);
+    // Capture the Japanese translation at the intended media time before waiting for popup polling.
+    await media(page, 8.2);
+    await expect(nextPopup.locator('#audio-phase')).toHaveAttribute('data-phase', 'disabled');
     await expect(page.locator('.bitmovinplayer-container ul')).toHaveText(
       'That **** class is full of ****!',
     );
-    await media(page, 8.2);
     expect(extension.errors).toEqual([]);
   } finally {
     await extension.cleanup();
